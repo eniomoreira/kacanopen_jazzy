@@ -1,0 +1,146 @@
+/*
+ * Copyright (c) 2015-2016, Thomas Keh
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ *    1. Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *
+ *    2. Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *
+ *    3. Neither the name of the copyright holder nor the names of its
+ *       contributors may be used to endorse or promote products derived from
+ *       this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+#include "joint_state_subscriber.h"
+#include "utils.h"
+#include "logger.h"
+#include "profiles.h"
+#include "sdo_error.h"
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
+#include <functional>
+#include <string>
+
+namespace kaco {
+
+  JointStateSubscriber::JointStateSubscriber(rclcpp::Node::SharedPtr node, Device & device, int32_t position_0_degree,
+      int32_t position_360_degree, std::string topic_name): Subscriber(node), m_device(device), m_position_0_degree(position_0_degree),
+      m_position_360_degree(position_360_degree), m_topic_name(topic_name),
+      m_initialized(false) {
+
+      const uint16_t profile = device.get_device_profile_number();
+
+      if (profile != 402) {
+        throw std::runtime_error("JointStatePublisher can only be used with a CiA 402 device."
+          " You passed a device with profile number " + std::to_string(profile));
+      }
+
+      const Value operation_mode = device.get_entry("Modes of operation display");
+
+      // TODO: look into INTERPOLATED_POSITION_MODE
+      //	if (operation_mode != Profiles::constants.at(402).at("profile_position_mode")
+      //		&& operation_mode != Profiles::constants.at(402).at("interpolated_position_mode")) {
+      //		throw std::runtime_error("[JointStatePublisher] Only position mode supported yet."
+      //			" Try device.set_entry(\"modes_of_operation\", device.get_constant(\"profile_position_mode\"));");
+      //	}
+
+      if (operation_mode == Profiles::constants.at(402).at("profile_position_mode")) {
+        operation_mode_ = PROFILE_POSITION;
+        PRINT("Subscriber for profile_position_mode");
+      } else if (operation_mode == Profiles::constants.at(402).at("profile_velocity_mode")) {
+        operation_mode_ = PROFILE_VELOCITY;
+        PRINT("Subscriber for profile_velocity_mode");
+      } else {
+
+        throw std::runtime_error("[JointStatePublisher] Only position mode supported yet."
+          " Try device.set_entry(\"modes_of_operation\", device.get_constant(\"profile_position_mode\"));");
+      }
+
+      if (m_topic_name.empty()) {
+        uint8_t node_id = device.get_node_id();
+        m_topic_name = "device" + std::to_string(node_id) + "/set_joint_state";
+      }
+
+    }
+
+  void JointStateSubscriber::advertise() {
+
+    assert(!m_topic_name.empty());
+    RCLCPP_DEBUG_STREAM(m_node->get_logger(), "Advertising " << m_topic_name);
+    m_subscriber = m_node->create_subscription<sensor_msgs::msg::JointState>(
+        m_topic_name, queue_size, std::bind(&JointStateSubscriber::receive, this, std::placeholders::_1));
+    m_initialized = true;
+    m_subscribe_state = true;
+  }
+
+  void JointStateSubscriber::receive(const sensor_msgs::msg::JointState::SharedPtr msg) {
+
+    try {
+        if (!m_subscribe_state) {
+            RCLCPP_WARN_ONCE(m_node->get_logger(), "[JointStateSubscriber] m_subscribe_state is not 'true', not subscribing anything (tip: call set_subscribe_state(true);)");
+            return;
+        }
+
+      if (operation_mode_ == PROFILE_POSITION) {
+      	if(msg->position.size() <= 0){
+      		RCLCPP_WARN(m_node->get_logger(), "subscriber %s received EMPTY JointState position", m_topic_name.c_str());
+      		return;
+      	}
+
+        //ROS_INFO_STREAM("Received JointState message [Position] " << msg.position[0]);
+        m_device.execute("set_target_position", static_cast < int32_t > (msg->position[0]));
+      } 
+
+      else if (operation_mode_ == PROFILE_VELOCITY) {
+      	if(msg->velocity.size() <= 0){
+      		RCLCPP_WARN(m_node->get_logger(), "subscriber %s received EMPTY JointState velocity", m_topic_name.c_str());
+      		return;
+      	}
+
+        //m_device.set_entry("Target Velocity", static_cast < int32_t > (msg.velocity[0]));
+        //m_device.set_entry("Controlword", static_cast < uint16_t > (0x1F));
+
+        //ROS_INFO_STREAM("Received JointState message [Velocity] " << msg.velocity[0]);
+        m_device.execute("set_target_velocity", static_cast < int32_t > (msg->velocity[0]));
+      }
+
+    } catch (const sdo_error & error) {
+      // TODO: only catch timeouts?
+      ERROR("Exception in JointStateSubscriber::receive(): " << error.what());
+    }
+  }
+
+  int32_t JointStateSubscriber::rad_to_pos(double rad) const {
+
+    const double p = rad;
+    const double min = m_position_0_degree;
+    const double max = m_position_360_degree;
+    const double dist = max - min;
+    const double result = ((p / (2 * pi())) * dist) + min;
+    return (int32_t) result;
+
+  }
+
+  void JointStateSubscriber::set_subscribe_state(bool state) {
+      m_subscribe_state = state;
+  }
+
+} // end namespace kaco

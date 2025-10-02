@@ -1,0 +1,34 @@
+services:
+  kacanopen:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: kacanopen:latest
+    container_name: kacanopen_container
+    hostname: kacanopen
+    privileged: true  # Required for CAN interface access
+    network_mode: host  # Required for ROS2 communication
+    environment:
+      - DISPLAY=${DISPLAY}
+      - ROS_DOMAIN_ID=0
+      - DRIVER=socket
+      - BUSNAME=vcan0
+      - BAUDRATE=500000
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw  # For GUI applications
+      - ../:/ros2_ws/src/kacanopen:rw     # Mount source code for development
+      - /dev:/dev                         # Access to hardware devices
+    working_dir: /ros2_ws
+    tty: true
+    stdin_open: true
+    command: >
+      bash -c "
+        # Setup virtual CAN interface
+        /setup_vcan.sh &&
+        # Source ROS environment
+        source /opt/ros/jazzy/setup.bash &&
+        source /ros2_ws/install/setup.bash &&
+        # Keep container running
+        tail -f /dev/null
+      "
+
